@@ -7,7 +7,11 @@ import unittest
 from pathlib import Path
 
 from pet_rx_recall.core.vet_store_db import VetStoreDB, load_policy_config
+from pet_rx_recall.calibration_version_gate.contracts import UnauthorizedCalibrationVersionError
+from pet_rx_recall.diet_score_calibrator.contracts import CalibrationConfig
 from pet_rx_recall.diet_score_calibrator.service import DietScoreCalibratorService
+from pet_rx_recall.calibration_version_gate.dispatch import lock_dispatch_list
+from pet_rx_recall.calibration_version_gate.gate import CalibrationVersionGateService
 from pet_rx_recall.pet_offer_assembler.service import PetOfferAssemblerService
 from pet_rx_recall.quarantine_region_gate.service import QuarantineRegionGateService
 from pet_rx_recall.symptom_channel_recall.contracts import PetSymptomQuery
@@ -36,6 +40,13 @@ class TestPetOfferAssembler(unittest.TestCase):
         self.quarantine_svc.load_epoch_from_file(
             DATA_DIR / "quarantine_restrictions.json", section="initial_epoch"
         )
+        from pet_rx_recall.vet_recall_audit.service import VetRecallAuditService
+
+        self.audit_svc = VetRecallAuditService(store=self.store)
+        self.version_gate = CalibrationVersionGateService(self.store)
+        self.version_gate.activate_baseline_version(
+            "cal-v1", self.calibrator_svc.config, reviewer="dr-baseline"
+        )
         self.assembler = PetOfferAssemblerService(
             store=self.store,
             recall_service=self.recall_svc,
@@ -44,6 +55,7 @@ class TestPetOfferAssembler(unittest.TestCase):
             quarantine_service=self.quarantine_svc,
             warehouse_service=self.warehouse_svc,
             policy=self.policy,
+            version_gate=self.version_gate,
         )
         with (DATA_DIR / "pet_owner_queries.json").open("r", encoding="utf-8") as handle:
             self.queries = [PetSymptomQuery.from_dict(q) for q in json.load(handle)["queries"]]
@@ -131,6 +143,73 @@ class TestPetOfferAssembler(unittest.TestCase):
         self.assertEqual(blocked_map["RX-CAN-HEPATIC-01"].block_code, "NATIONAL_REVOCATION")
         breakdown = self.assembler.block_breakdown(res)
         self.assertGreaterEqual(breakdown.get("NATIONAL_REVOCATION", 0), 1)
+
+    def test_assembled_result_carries_calibration_version_and_dispatch_binding(self) -> None:
+        res = self.assembler.assemble(self.queries[0])
+        self.assertEqual(res.calibration_version_id, "cal-v1")
+        self.assertEqual(res.calibration_version_hash, self.version_gate.active_version().content_hash)
+        self.assertEqual(res.version_status, "REVIEWED_AUTHORIZED")
+        self.assertTrue(res.dispatch_list_id)
+        self.assertEqual(res.dispatch_state, "RESERVED")
+        record = self.version_gate.get_dispatch_list(res.dispatch_list_id)
+        self.assertEqual(record.calibration_version_id, "cal-v1")
+        self.assertGreater(len(record.claims), 0)
+
+    def _audit(self, assembled):
+        return self.audit_svc.reconcile_and_record(assembled)
+
+    def test_retry_review_adds_no_ledger_row_and_no_second_lot_claim(self) -> None:
+        first = self.assembler.assemble(self.queries[0])
+        report_one = self._audit(first)
+        second = self.assembler.assemble(self.queries[0], run_id=first.run_id)
+        self.assertEqual(second.cache_status, "CACHE_HIT")
+        report_two = self._audit(second)
+        self.assertEqual(report_two.run_id, report_one.run_id)
+        self.assertTrue(report_two.replayed_existing)
+        self.assertEqual(len(self.audit_svc.list_ledger_entries()), 1)
+
+        claims = self.version_gate.get_dispatch_list(first.dispatch_list_id).claims
+        self.assertEqual(len(claims), len({(c["sku_id"], c["depot_id"], c["lot_code"]) for c in claims}))
+        total_claimed = sum(c["claimed_units"] for c in claims)
+        self.assertEqual(total_claimed, sum(o.allocated_units for o in first.compliant_offers))
+
+    def test_unreviewed_version_requested_for_scoring_is_rejected(self) -> None:
+        self.version_gate.register_version("cal-v2", self.calibrator_svc.config)
+        with self.assertRaises(UnauthorizedCalibrationVersionError):
+            self.assembler.assemble(self.queries[0], calibration_version_id="cal-v2")
+
+    def test_switch_suspends_locked_list_and_replay_returns_frozen_verdict(self) -> None:
+        first = self.assembler.assemble(self.queries[0])
+        lock_dispatch_list(self.version_gate, first.dispatch_list_id)
+        current = self.calibrator_svc.config
+        new_cfg = CalibrationConfig(
+            rrf_k=52.0,
+            channel_weights=dict(current.channel_weights),
+            quantile_blend_alpha=current.quantile_blend_alpha,
+            ips_position_gamma=current.ips_position_gamma,
+            ips_min_propensity=current.ips_min_propensity,
+            temperature=current.temperature,
+            ood_energy_threshold=current.ood_energy_threshold,
+            ood_min_coverage=current.ood_min_coverage,
+            ece_bins=current.ece_bins,
+        )
+        self.version_gate.register_version("cal-v2", new_cfg)
+        self.version_gate.review_version("cal-v2", "REVIEWED_AUTHORIZED", reviewer="dr-y")
+        report = self.version_gate.switch_version("cal-v2")
+        self.assertEqual(report.counts["SUSPENDED_MANUAL_REVIEW"], 1)
+
+        replay = self.assembler.assemble(self.queries[0])
+        self.assertEqual(replay.cache_status, "FROZEN_REPLAY")
+        self.assertTrue(replay.replayed_frozen_verdict)
+        self.assertEqual(replay.calibration_version_id, "cal-v1")
+        self.assertEqual(
+            [o.sku_id for o in replay.compliant_offers],
+            [o.sku_id for o in first.compliant_offers],
+        )
+        self.assertEqual(
+            [dict(item) for item in replay.compliant_offers[0].allocations],
+            [dict(item) for item in first.compliant_offers[0].allocations],
+        )
 
 
 if __name__ == "__main__":

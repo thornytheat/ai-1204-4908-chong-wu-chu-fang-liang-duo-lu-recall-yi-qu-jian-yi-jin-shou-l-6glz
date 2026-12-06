@@ -71,6 +71,7 @@ def compute_composite_cache_key(
     permit_epoch_hash: str,
     quarantine_epoch_hash: str,
     query_signature: str,
+    calibration_version_hash: str = "",
 ) -> str:
     """Composite upstream dependency fingerprint driving automatic recall cache invalidation."""
     return canonical_sha256(
@@ -79,6 +80,7 @@ def compute_composite_cache_key(
             "policy_hash": policy_hash,
             "permit_epoch_hash": permit_epoch_hash,
             "quarantine_epoch_hash": quarantine_epoch_hash,
+            "calibration_version_hash": calibration_version_hash,
             "query_signature": query_signature,
         }
     )

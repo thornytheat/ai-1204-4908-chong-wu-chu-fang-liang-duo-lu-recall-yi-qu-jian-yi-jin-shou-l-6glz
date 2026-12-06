@@ -17,9 +17,10 @@
 2. `M4 quarantine_region_gate` 校验区域层级无环后，将疫区限运清单与版本指纹（`quarantine_epochs.content_hash`）写入 SQLite WAL。
 3. `M5 warehouse_lot_guard` 在校验仓批效期后，实时读取 M4 活跃疫区版本拦截疫区调出仓，并将配额计划写入 `warehouse_lot_allocations`。
 4. `M6 pet_offer_assembler` 按以下复合键检索 `recall_offer_cache`：
-   `K = SHA256(code_version, policy_hash, permit_epoch_hash, quarantine_epoch_hash, query_signature)`
-   当任一上游版本变更导致 `K` 变化时，旧缓存自动失效（`INVALIDATED_RECOMPUTED`）并全链路重算。
-5. `M7 vet_recall_audit` 校验候选守恒与配额一致，写入 `vet_audit_ledger` 并通过临时文件 + `fsync` + `os.replace` 执行原子 JSON 导出。
+   `K = SHA256(code_version, policy_hash, permit_epoch_hash, quarantine_epoch_hash, calibration_version_hash, query_signature)`
+   当任一上游版本变更（含校准参数版本切换）导致 `K` 变化时，旧缓存自动失效（`INVALIDATED_RECOMPUTED`）并全链路重算。
+5. `M8 calibration_version_gate` 管理校准参数版本的评审授权与活跃绑定，并按配货清单状态裁定切换波及范围；切换在单个 SQLite 事务内完成，中断即整体回滚（见第 6 节）。
+6. `M7 vet_recall_audit` 校验候选守恒与配额一致，写入 `vet_audit_ledger` 并通过临时文件 + `fsync` + `os.replace` 执行原子 JSON 导出；同一处方重试评复按幂等键复用既有台账行。
 
 ## 2. 核心数学公式与数值容限
 
@@ -69,3 +70,19 @@
 | M5 仓批核验 | `NEAR_EXPIRY_BLOCKED` | 剩余效期低于安全阈值（默认 45 天） |
 | M5 仓批核验 | `QUARANTINE_REGION_BLOCKED` | 发货仓或目的区命中活跃疫区检疫限运公告 |
 | M6 缓存状态 | `CACHE_HIT` / `CACHE_MISS_COMPUTED` / `INVALIDATED_RECOMPUTED` | 版本键命中 / 首次计算 / 上游变更触发失效重算 |
+| M6 配货清单 | `FROZEN_REPLAY` | 清单仓批已锁定/切换冻结，重试复评直接复用原版本判定，不重评分、不重占仓批 |
+| M8 版本准入 | `UNAUTHORIZED_CALIBRATION_VERSION` / `PENDING_REVIEW` / `REVIEW_REJECTED` | 未经评审授权或已驳回的版本禁止参与线上评分与切换 |
+| M8 切换处置 | `SUSPENDED_MANUAL_REVIEW` / `CANCELLED_CLAIMS_RELEASED` / `UNTOUCHED_DISPATCHED` / `UNTOUCHED_CURRENT` | 已锁仓未出库冻结待复核 / 仅预留未锁仓作废释放 / 已出库不回收 / 已绑定目标版本 |
+| M8 切换状态 | `COMPLETED` / `SUSPENDED_PARTIAL` / `BASELINE_ACTIVATED` | 全部清单已裁定 / 存在冻结待复核清单 / 首次授权基线激活 |
+
+## 6. 校准参数版本切换契约（M8）
+
+- **准入**：版本注册即 `PENDING_REVIEW`；仅 `REVIEWED_AUTHORIZED` 版本可被 `scoring_version` 解析用于线上评分，`switch_version` 显式拒绝未授权版本（`UnauthorizedCalibrationVersionError`）。
+- **切换波及范围**（按配货清单状态，同一处方不重复抢货）：
+  - `LOT_LOCKED`（仓批已锁定未出库）→ `SUSPENDED`：保留原版本判定与仓批占用，转人工复核；既不整批作废重抢，也不让新版本判定覆盖旧单。
+  - `RESERVED`（仅预留未锁仓）→ `CANCELLED`：释放 `warehouse_lot_claims`，由新版本仅对后续新单重算。
+  - `DISPATCHED`（已出库）→ 原样保留：旧版放行的清单继续按原判定出库，新版本不影响已出库单据。
+  - 已绑定目标版本的 `RESERVED` 清单 → 原样保留（`UNTOUCHED_CURRENT`）。
+- **原子性**：整次切换（版本活跃位 + 全部清单处置 + 配额释放 + 切换事件）在单个 SQLite 事务内提交；任一步中断即回滚，保持原活跃版本与原清单状态，不出现半新半旧清单。
+- **恢复**：`rollback_switch` 恢复前序活跃版本；冻结清单可通过 `resolve_suspended_list` 以 `RESTORE`（恢复原状态与原版本判定）或 `RELEASE`（作废并释放仓批）结案。
+- **幂等**：同一 `query_signature + calibration_version_id` 复算复用同一 `offer_dispatch_list`，仓批占用不重复；M7 对账以 `(query_id, composite_version_hash, 版本哈希, 放行/拦截 SKU, 配额总量)` 为幂等键，重试不新增台账行。

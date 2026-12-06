@@ -43,6 +43,20 @@ def load_policy_config(policy_path: str | Path | None = None) -> dict[str, Any]:
     return data
 
 
+def load_calibration_versions(policy_path: str | Path | None = None) -> list[dict[str, Any]]:
+    """Load governed calibration parameter versions alongside the policy file.
+
+    Versions live in an optional ``calibration_versions`` block of the policy JSON; when absent an
+    empty list is returned and only the active governed version (if any) may score online.
+    """
+    target = Path(policy_path) if policy_path else Path(os.environ.get("PET_RX_POLICY_PATH", DEFAULT_POLICY_PATH))
+    with target.open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    block = data.get("calibration_versions", {}) or {}
+    versions = block.get("versions", []) if isinstance(block, dict) else []
+    return [dict(item) for item in versions]
+
+
 def atomic_write_json(target_path: str | Path, payload: Any) -> str:
     """Atomically write formatted JSON via temp file + fsync + os.replace."""
     dest = Path(target_path)
@@ -128,6 +142,75 @@ class VetStoreDB:
         summary_json TEXT NOT NULL,
         created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS calibration_versions (
+        version_id TEXT PRIMARY KEY,
+        parameters_json TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        review_status TEXT NOT NULL,
+        reviewed_by TEXT NOT NULL DEFAULT '',
+        reviewed_at TEXT NOT NULL DEFAULT '',
+        review_note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 0,
+        activated_at TEXT NOT NULL DEFAULT '',
+        previous_version_id TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS calibration_switch_events (
+        event_id TEXT PRIMARY KEY,
+        from_version_id TEXT,
+        to_version_id TEXT,
+        status TEXT NOT NULL,
+        report_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS offer_dispatch_lists (
+        list_id TEXT PRIMARY KEY,
+        query_signature TEXT NOT NULL,
+        query_id TEXT NOT NULL,
+        calibration_version_id TEXT NOT NULL,
+        composite_version_hash TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL,
+        lot_locked INTEGER NOT NULL DEFAULT 0,
+        state_before_suspend TEXT NOT NULL DEFAULT '',
+        pending_version_id TEXT NOT NULL DEFAULT '',
+        run_id TEXT NOT NULL DEFAULT '',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS warehouse_lot_claims (
+        claim_id TEXT PRIMARY KEY,
+        list_id TEXT NOT NULL,
+        query_signature TEXT NOT NULL,
+        sku_id TEXT NOT NULL,
+        calibration_version_id TEXT NOT NULL,
+        depot_id TEXT NOT NULL,
+        lot_code TEXT NOT NULL,
+        claimed_units INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'ACTIVE',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vet_audit_idempotency (
+        idempotency_key TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatch_open
+        ON offer_dispatch_lists (query_signature, calibration_version_id)
+        WHERE state IN ('RESERVED', 'LOT_LOCKED', 'SUSPENDED');
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_claim_binding
+        ON warehouse_lot_claims (list_id, sku_id, depot_id, lot_code);
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_calibration_single_active
+        ON calibration_versions (is_active)
+        WHERE is_active = 1;
     """
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:

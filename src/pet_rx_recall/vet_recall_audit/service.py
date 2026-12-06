@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pet_rx_recall.core.vet_store_db import VetStoreDB, atomic_write_json
+from pet_rx_recall.core.vet_store_db import VetStoreDB, atomic_write_json, canonical_sha256
 from pet_rx_recall.pet_offer_assembler.contracts import AssembledOfferResult
 from pet_rx_recall.vet_recall_audit.contracts import (
     AuditExportManifest,
@@ -28,10 +28,39 @@ class VetRecallAuditService:
         self,
         assembled: AssembledOfferResult,
         created_at: str | None = None,
+        idempotency_key: str | None = None,
     ) -> AuditReconciliationReport:
-        """Compute conservation audit report and persist into SQLite WAL ledger table."""
+        """Compute conservation audit report and persist into SQLite WAL ledger table.
+
+        Retrying the same prescription under the same upstream versions is idempotent: the
+        existing ledger row is returned and no second reconciliation row is added.
+        """
         report = build_reconciliation_report(assembled, created_at=created_at)
+        key = idempotency_key or canonical_sha256(
+            {
+                "query_id": assembled.query_id,
+                "composite_version_hash": assembled.composite_version_hash,
+                "permit_epoch_hash": assembled.permit_epoch_hash,
+                "quarantine_epoch_hash": assembled.quarantine_epoch_hash,
+                "compliant_skus": [o.sku_id for o in assembled.compliant_offers],
+                "blocked_skus": [b.sku_id for b in assembled.blocked_items],
+                "total_allocated_units": report.total_allocated_units,
+            }
+        )
         with self._store.transaction() as conn:
+            prior = conn.execute(
+                "SELECT run_id FROM vet_audit_idempotency WHERE idempotency_key = ?", (key,)
+            ).fetchone()
+            if prior is not None:
+                existing = conn.execute(
+                    "SELECT summary_json FROM vet_audit_ledger WHERE run_id = ?",
+                    (str(prior["run_id"]),),
+                ).fetchone()
+                if existing is not None:
+                    replayed = AuditReconciliationReport.from_dict(
+                        dict(json.loads(str(existing["summary_json"])))
+                    )
+                    return AuditReconciliationReport(**{**replayed.__dict__, "replayed_existing": True})
             conn.execute(
                 """
                 INSERT OR REPLACE INTO vet_audit_ledger (
@@ -53,6 +82,11 @@ class VetRecallAuditService:
                     json.dumps(report.to_dict(), ensure_ascii=False),
                     report.created_at,
                 ),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO vet_audit_idempotency (idempotency_key, run_id, created_at) "
+                "VALUES (?, ?, ?)",
+                (key, report.run_id, report.created_at),
             )
         return report
 

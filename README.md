@@ -16,6 +16,7 @@ src/pet_rx_recall/
 ├── warehouse_lot_guard/          # M5: 仓批近效期拦截、疫区版本联动与最大余额法配额守恒分配
 ├── pet_offer_assembler/          # M6: 合规处方粮清单组装与上游版本哈希驱动的缓存自动失效重算
 ├── vet_recall_audit/             # M7: 候选守恒（召回 = 放行 + 拦截）台账落盘与原子 JSON 导出
+├── calibration_version_gate/     # M8: 校准参数版本评审授权、原子切换范围裁定与在途配货清单处置
 ├── cli.py                        # 命令行入口（demo / degraded / permit / recall / audit）
 └── api.py                        # 标准库 ThreadingHTTPServer 与纯 dispatch 路由器
 ```
@@ -73,5 +74,14 @@ curl -s http://127.0.0.1:18208/routes
 | `POST` | `/api/quarantine/publish` | M4 发布新疫区版本并触发下游缓存失效 |
 | `POST` | `/api/warehouse/allocate` | M5 近效期拦截与最大余额法跨仓配额分配 |
 | `POST` | `/api/offers/assemble` | M6 完整合规处方粮清单与拦截明细组装 |
-| `POST` | `/api/audit/reconcile` | M7 候选守恒对账与可选原子 JSON 导出 |
+| `POST` | `/api/audit/reconcile` | M7 候选守恒对账与可选原子 JSON 导出（同一处方重试不新增台账行） |
 | `GET` | `/api/audit/ledger` | M7 查询已落盘对账台账 |
+| `GET` | `/api/calibration/versions` | M8 校准参数版本清单、评审状态与当前活跃版本 |
+| `POST` | `/api/calibration/versions` | M8 注册待评审校准参数版本（默认 `PENDING_REVIEW`，不得线上评分） |
+| `POST` | `/api/calibration/review` | M8 登记评审授权/驳回结论（仅 `REVIEWED_AUTHORIZED` 可生效） |
+| `GET` | `/api/calibration/switch/plan?to_version_id=...` | M8 切换预演：裁定在途配货清单处置范围（不改状态） |
+| `POST` | `/api/calibration/switch` | M8 原子切换活跃版本并处置在途清单，中断整体回滚 |
+| `POST` | `/api/calibration/rollback` | M8 恢复前序活跃版本判定 |
+| `GET` | `/api/dispatch/lists` | M8 查询在途配货清单、版本绑定与仓批占用 |
+| `POST` | `/api/dispatch/transition` | M8 锁定仓批（`LOCK`）或出库（`DISPATCH`） |
+| `POST` | `/api/dispatch/resolve` | M8 人工复核冻结清单：`RESTORE` 恢复原版本判定 / `RELEASE` 释放仓批 |

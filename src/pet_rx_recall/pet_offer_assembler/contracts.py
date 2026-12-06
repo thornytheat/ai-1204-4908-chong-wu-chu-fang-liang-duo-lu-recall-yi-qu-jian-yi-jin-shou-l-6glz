@@ -109,6 +109,12 @@ class AssembledOfferResult:
     compliant_offers: tuple[CompliantDietOffer, ...]
     blocked_items: tuple[BlockedOfferNotice, ...]
     recall_eval: dict[str, Any]
+    calibration_version_id: str = ""
+    calibration_version_hash: str = ""
+    dispatch_list_id: str = ""
+    dispatch_state: str = ""
+    version_status: str = ""
+    replayed_frozen_verdict: bool = False
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> AssembledOfferResult:
@@ -132,6 +138,12 @@ class AssembledOfferResult:
                 BlockedOfferNotice.from_dict(item) for item in raw.get("blocked_items", [])
             ),
             recall_eval=dict(raw.get("recall_eval", {})),
+            calibration_version_id=str(raw.get("calibration_version_id", "")),
+            calibration_version_hash=str(raw.get("calibration_version_hash", "")),
+            dispatch_list_id=str(raw.get("dispatch_list_id", "")),
+            dispatch_state=str(raw.get("dispatch_state", "")),
+            version_status=str(raw.get("version_status", "")),
+            replayed_frozen_verdict=bool(raw.get("replayed_frozen_verdict", False)),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -151,4 +163,10 @@ class AssembledOfferResult:
             "compliant_offers": [item.to_dict() for item in self.compliant_offers],
             "blocked_items": [item.to_dict() for item in self.blocked_items],
             "recall_eval": dict(self.recall_eval),
+            "calibration_version_id": self.calibration_version_id,
+            "calibration_version_hash": self.calibration_version_hash,
+            "dispatch_list_id": self.dispatch_list_id,
+            "dispatch_state": self.dispatch_state,
+            "version_status": self.version_status,
+            "replayed_frozen_verdict": self.replayed_frozen_verdict,
         }

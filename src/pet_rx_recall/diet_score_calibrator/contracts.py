@@ -29,20 +29,52 @@ class CalibrationConfig:
     @classmethod
     def from_policy(cls, policy: dict[str, Any] | None = None) -> CalibrationConfig:
         cfg = (policy or {}).get("calibration", {})
-        weights = cfg.get(
+        return cls.from_dict(
+            {
+                "rrf_k": cfg.get("rrf_k", 45.0),
+                "channel_weights": cfg.get(
+                    "channel_weights",
+                    {"symptom_bm25": 0.44, "nutrient_semantic": 0.34, "clinic_repurchase": 0.22},
+                ),
+                "quantile_blend_alpha": cfg.get("quantile_blend_alpha", 0.45),
+                "ips_position_gamma": cfg.get("ips_position_gamma", 0.65),
+                "ips_min_propensity": cfg.get("ips_min_propensity", 0.15),
+                "temperature": cfg.get("default_temperature", 1.45),
+                "ood_energy_threshold": cfg.get("ood_energy_threshold", -0.55),
+                "ood_min_coverage": cfg.get("ood_min_coverage", 0.35),
+                "ece_bins": cfg.get("ece_bins", 5),
+            }
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rrf_k": self.rrf_k,
+            "channel_weights": dict(self.channel_weights),
+            "quantile_blend_alpha": self.quantile_blend_alpha,
+            "ips_position_gamma": self.ips_position_gamma,
+            "ips_min_propensity": self.ips_min_propensity,
+            "temperature": self.temperature,
+            "ood_energy_threshold": self.ood_energy_threshold,
+            "ood_min_coverage": self.ood_min_coverage,
+            "ece_bins": self.ece_bins,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> CalibrationConfig:
+        weights = raw.get(
             "channel_weights",
             {"symptom_bm25": 0.44, "nutrient_semantic": 0.34, "clinic_repurchase": 0.22},
         )
         return cls(
-            rrf_k=float(cfg.get("rrf_k", 45.0)),
+            rrf_k=float(raw.get("rrf_k", 45.0)),
             channel_weights={str(k): float(v) for k, v in weights.items()},
-            quantile_blend_alpha=float(cfg.get("quantile_blend_alpha", 0.45)),
-            ips_position_gamma=float(cfg.get("ips_position_gamma", 0.65)),
-            ips_min_propensity=float(cfg.get("ips_min_propensity", 0.15)),
-            temperature=float(cfg.get("default_temperature", 1.45)),
-            ood_energy_threshold=float(cfg.get("ood_energy_threshold", -0.55)),
-            ood_min_coverage=float(cfg.get("ood_min_coverage", 0.35)),
-            ece_bins=max(2, int(cfg.get("ece_bins", 5))),
+            quantile_blend_alpha=float(raw.get("quantile_blend_alpha", 0.45)),
+            ips_position_gamma=float(raw.get("ips_position_gamma", 0.65)),
+            ips_min_propensity=float(raw.get("ips_min_propensity", 0.15)),
+            temperature=float(raw.get("temperature", 1.45)),
+            ood_energy_threshold=float(raw.get("ood_energy_threshold", -0.55)),
+            ood_min_coverage=float(raw.get("ood_min_coverage", 0.35)),
+            ece_bins=max(2, int(raw.get("ece_bins", 5))),
         )
 
 

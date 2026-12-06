@@ -142,6 +142,7 @@ class QuarantineRegionGateService:
         permit_epoch_hash: str,
         quarantine_epoch_hash: str,
         query_signature: str,
+        calibration_version_hash: str = "",
     ) -> str:
         """Compute  upstream dependency fingerprint for recall cache invalidation."""
         return compute_composite_cache_key(
@@ -150,4 +151,5 @@ class QuarantineRegionGateService:
             permit_epoch_hash=permit_epoch_hash,
             quarantine_epoch_hash=quarantine_epoch_hash,
             query_signature=query_signature,
+            calibration_version_hash=calibration_version_hash,
         )

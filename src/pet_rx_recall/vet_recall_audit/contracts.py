@@ -20,6 +20,20 @@ class ConservationCheckDetail:
     overlapping_skus: tuple[str, ...]
     quota_mismatch_skus: tuple[str, ...]
 
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> ConservationCheckDetail:
+        return cls(
+            recalled_count=int(raw["recalled_count"]),
+            compliant_count=int(raw["compliant_count"]),
+            blocked_count=int(raw["blocked_count"]),
+            count_equation_holds=bool(raw["count_equation_holds"]),
+            disjoint_skus_hold=bool(raw["disjoint_skus_hold"]),
+            quota_lines_consistent=bool(raw["quota_lines_consistent"]),
+            duplicate_skus=tuple(str(item) for item in raw.get("duplicate_skus", [])),
+            overlapping_skus=tuple(str(item) for item in raw.get("overlapping_skus", [])),
+            quota_mismatch_skus=tuple(str(item) for item in raw.get("quota_mismatch_skus", [])),
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "recalled_count": self.recalled_count,
@@ -54,6 +68,31 @@ class AuditReconciliationReport:
     total_allocated_units: int
     ledger_hash: str
     created_at: str
+    calibration_version_id: str = ""
+    replayed_existing: bool = False
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> AuditReconciliationReport:
+        return cls(
+            run_id=str(raw["run_id"]),
+            query_id=str(raw["query_id"]),
+            status_code=str(raw["status_code"]),
+            permit_epoch_id=str(raw["permit_epoch_id"]),
+            permit_epoch_hash=str(raw["permit_epoch_hash"]),
+            quarantine_epoch_id=str(raw["quarantine_epoch_id"]),
+            quarantine_epoch_hash=str(raw["quarantine_epoch_hash"]),
+            composite_version_hash=str(raw["composite_version_hash"]),
+            cache_status=str(raw["cache_status"]),
+            conserved=bool(raw["conserved"]),
+            conservation=ConservationCheckDetail.from_dict(raw["conservation"]),
+            block_stage_counts={str(k): int(v) for k, v in raw.get("block_stage_counts", {}).items()},
+            block_code_counts={str(k): int(v) for k, v in raw.get("block_code_counts", {}).items()},
+            total_allocated_units=int(raw["total_allocated_units"]),
+            ledger_hash=str(raw["ledger_hash"]),
+            created_at=str(raw["created_at"]),
+            calibration_version_id=str(raw.get("calibration_version_id", "")),
+            replayed_existing=bool(raw.get("replayed_existing", False)),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -73,6 +112,8 @@ class AuditReconciliationReport:
             "total_allocated_units": self.total_allocated_units,
             "ledger_hash": self.ledger_hash,
             "created_at": self.created_at,
+            "calibration_version_id": self.calibration_version_id,
+            "replayed_existing": self.replayed_existing,
         }
 
 

@@ -34,6 +34,11 @@ class DietScoreCalibratorService:
     def config(self) -> CalibrationConfig:
         return self._config
 
+    def load_version(self, config: CalibrationConfig) -> CalibrationConfig:
+        """Swap the active scoring parameters to a governed calibration version."""
+        self._config = config
+        return self._config
+
     def calibrate_temperature(
         self,
         validation_pairs: Sequence[dict[str, Any]],
